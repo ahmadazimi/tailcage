@@ -1,0 +1,152 @@
+name: tailscale-browser-sandbox
+
+services:
+  tailscale:
+    image: tailscale/tailscale:${TS_IMAGE_TAG:-stable}
+    container_name: sandbox-tailscale
+    hostname: ${TS_HOSTNAME:-sandbox-browser}
+    restart: "no"
+    # 1) Surgical return-only policy routing: allow ONLY return packets from the Web UI
+    #    (TCP 3000/3001) back to the Docker bridge gateway so 127.0.0.1:<port> stays
+    #    reachable on the host while --exit-node-allow-lan-access=false blocks all outbound
+    #    traffic to the host LAN, host.docker.internal, and local bridge services.
+    # 2) Fail-closed zero-lateral-movement Tailnet firewall on tailscale0:
+    #    - Allow Tailscale MagicDNS (100.100.100.100 & fd7a:115c:a1e0::fe35:8801).
+    #    - Allow tailscaled (UID 0) PeerAPI/DoH DNS forwarding ONLY to the Exit Node.
+    #    - Strictly REJECT all other outbound traffic to Tailnet peers (100.64.0.0/10 &
+    #      fd7a:115c:a1e0::/48), blocking Chromium (UID 1000) even from Exit Node ports.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        GW=$$(ip route show default | awk '/default/ {print $$3; exit}')
+        if [ -n "$$GW" ]; then
+          ip rule del to "$$GW/32" ipproto tcp sport 3000 lookup main pref 5200 2>/dev/null || true
+          ip rule del to "$$GW/32" ipproto tcp sport 3001 lookup main pref 5201 2>/dev/null || true
+          ip rule add to "$$GW/32" ipproto tcp sport 3000 lookup main pref 5200
+          ip rule add to "$$GW/32" ipproto tcp sport 3001 lookup main pref 5201
+        fi
+        iptables -C OUTPUT -o tailscale0 -d 100.100.100.100/32 -j ACCEPT 2>/dev/null || \
+          iptables -I OUTPUT 1 -o tailscale0 -d 100.100.100.100/32 -j ACCEPT
+        case "$$TS_EXIT_NODE" in
+          [0-9]*.[0-9]*.[0-9]*.[0-9]*)
+            iptables -C OUTPUT -o tailscale0 -d "$$TS_EXIT_NODE/32" -m owner --uid-owner 0 -j ACCEPT 2>/dev/null || \
+              iptables -I OUTPUT 2 -o tailscale0 -d "$$TS_EXIT_NODE/32" -m owner --uid-owner 0 -j ACCEPT
+            ;;
+          *)
+            iptables -C OUTPUT -o tailscale0 -d 100.64.0.0/10 -m owner --uid-owner 0 -j ACCEPT 2>/dev/null || \
+              iptables -I OUTPUT 2 -o tailscale0 -d 100.64.0.0/10 -m owner --uid-owner 0 -j ACCEPT
+            ;;
+        esac
+        iptables -C OUTPUT -o tailscale0 -d 100.64.0.0/10 -j REJECT 2>/dev/null || \
+          iptables -A OUTPUT -o tailscale0 -d 100.64.0.0/10 -j REJECT
+        if [ -f /proc/net/if_inet6 ]; then
+          ip6tables -C OUTPUT -o tailscale0 -d fd7a:115c:a1e0::fe35:8801/128 -j ACCEPT 2>/dev/null || \
+            ip6tables -I OUTPUT 1 -o tailscale0 -d fd7a:115c:a1e0::fe35:8801/128 -j ACCEPT
+          ip6tables -C OUTPUT -o tailscale0 -d fd7a:115c:a1e0::/48 -m owner --uid-owner 0 -j ACCEPT 2>/dev/null || \
+            ip6tables -I OUTPUT 2 -o tailscale0 -d fd7a:115c:a1e0::/48 -m owner --uid-owner 0 -j ACCEPT
+          ip6tables -C OUTPUT -o tailscale0 -d fd7a:115c:a1e0::/48 -j REJECT 2>/dev/null || \
+            ip6tables -A OUTPUT -o tailscale0 -d fd7a:115c:a1e0::/48 -j REJECT
+        fi
+        exec containerboot
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?TS_AUTHKEY is required (use an Ephemeral auth key)}
+      TS_EXIT_NODE: ${TS_EXIT_NODE:?TS_EXIT_NODE is required}
+      TS_HOSTNAME: ${TS_HOSTNAME:-sandbox-browser}
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "true"
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /run/tailscale/tailscaled.sock
+      TS_EXTRA_ARGS: >-
+        --exit-node=${TS_EXIT_NODE:?TS_EXIT_NODE is required}
+        --exit-node-allow-lan-access=false
+        --accept-dns=true
+        --accept-routes=${TS_ACCEPT_ROUTES:-false}
+        --shields-up
+        ${TS_TAG_ARGS:-}
+        ${TS_EXTRA_ARGS:-}
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /var/lib/tailscale:rw,noexec,nosuid,nodev,size=64m
+      - /run/tailscale:rw,noexec,nosuid,nodev,size=16m
+    ports:
+      # Strictly bound to host loopback (127.0.0.1); never exposed on 0.0.0.0 or LAN.
+      # Host ports are configurable in .env while container ports remain 3000/3001.
+      - "127.0.0.1:${BROWSER_HTTP_PORT:-3000}:3000"
+      - "127.0.0.1:${BROWSER_HTTPS_PORT:-3001}:3001"
+    networks:
+      - sandbox_net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - tailscale --socket=/run/tailscale/tailscaled.sock status --json | awk '/"BackendState":[[:space:]]*"Running"/ { r=1 } /"ExitNodeStatus":[[:space:]]*\{/ { e=1 } e && /"Online":[[:space:]]*true/ { o=1 } e && /^[[:space:]]*\}/ { e=0 } END { exit !(r && o) }'
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  chromium:
+    image: lscr.io/linuxserver/chromium:${CHROMIUM_IMAGE_TAG:-latest}
+    container_name: sandbox-chromium
+    restart: "no"
+    # Inherent Kill Switch: shares Tailscale's network namespace exclusively.
+    # No independent interfaces, routes, or host port bindings exist on this container.
+    network_mode: "service:tailscale"
+    depends_on:
+      tailscale:
+        condition: service_healthy
+    shm_size: "1gb"
+    mem_limit: ${CHROMIUM_MEM_LIMIT:-2g}
+    pids_limit: 512
+    # Prevent a compromised browser from tampering with the shared Tailscale netns
+    cap_drop:
+      - NET_ADMIN
+      - NET_RAW
+      - NET_BIND_SERVICE
+      - SYS_ADMIN
+      - SYS_MODULE
+      - SYS_PTRACE
+      - MKNOD
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # SECURITY: Keep PUID non-root (1000). UID 0 is permitted only for tailscaled
+      # PeerAPI/DNS traffic on tailscale0 inside the shared network namespace.
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${TZ:-UTC}
+      CUSTOM_USER: ${BROWSER_USER:?BROWSER_USER is required}
+      PASSWORD: ${BROWSER_PASSWORD:?BROWSER_PASSWORD is required}
+      TITLE: "Sandbox Browser (Tailscale Exit Node)"
+      CHROME_CLI: >-
+        --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+        --disable-background-networking
+        --disable-sync
+        --disable-component-update
+        --disable-domain-reliability
+        --disable-breakpad
+        --disable-crash-reporter
+        --disable-features=MediaRouter,OptimizationHints,Translate
+        --no-first-run
+        --no-default-browser-check
+        ${CHROME_CLI_EXTRA:-}
+    volumes:
+      # Zero host filesystem exposure: disposable Docker volume wiped on `make down`
+      - chromium_config:/config
+
+networks:
+  sandbox_net:
+    driver: bridge
+
+volumes:
+  chromium_config:
+    driver: local

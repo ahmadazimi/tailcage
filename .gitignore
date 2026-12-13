@@ -1,0 +1,22 @@
+# Environment secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Ephemeral / local state and logs
+*.state
+*.log
+state/
+tailscale-state/
+chromium-config/
+
+# Local prompts / scratch notes
+prompts/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

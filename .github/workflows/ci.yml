@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint & Validate Hardening Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck on verification script
+        run: |
+          bash -n scripts/verify.sh
+          shellcheck --severity=style scripts/verify.sh
+
+      - name: Validate Docker Compose syntax & security invariants
+        run: |
+          cp .env.example .env.ci
+          sed -i \
+            -e 's/tskey-auth-REPLACE_ME/tskey-auth-ci-dummy/' \
+            -e 's/100\.x\.y\.z/100.64.0.10/' \
+            -e 's/CHANGE_ME_STRONG_PASSWORD/ci-strong-password-example/' \
+            .env.ci
+
+          docker compose --env-file .env.ci config -q
+          RENDERED="$(docker compose --env-file .env.ci config)"
+
+          # 1. Ensure Web UI ports bind strictly to 127.0.0.1 (never 0.0.0.0)
+          if echo "$RENDERED" | grep -qE 'host_ip:[[:space:]]*"?0\.0\.0\.0'; then
+            echo "ERROR: Wildcard 0.0.0.0 port binding detected!" >&2
+            exit 1
+          fi
+          echo "$RENDERED" | grep -q '127.0.0.1'
+
+          # 2. Ensure Chromium shares Tailscale's network namespace (inherent kill-switch)
+          echo "$RENDERED" | grep -q 'service:tailscale'
+
+          # 3. Ensure zero host bind mounts exist
+          if echo "$RENDERED" | grep -qE 'type:[[:space:]]*bind'; then
+            echo "ERROR: Host filesystem bind mount detected!" >&2
+            exit 1
+          fi
+
+          # 4. Ensure no-new-privileges is active on both containers
+          NNP_COUNT="$(echo "$RENDERED" | grep -c 'no-new-privileges:true')"
+          if [ "$NNP_COUNT" -lt 2 ]; then
+            echo "ERROR: Expected no-new-privileges:true on both services (found $NNP_COUNT)" >&2
+            exit 1
+          fi
+
+          rm -f .env.ci
