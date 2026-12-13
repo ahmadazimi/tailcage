@@ -25,7 +25,7 @@ jobs:
         run: |
           cp .env.example .env.ci
           sed -i \
-            -e 's/tskey-auth-REPLACE_ME/tskey-auth-ci-dummy/' \
+            -e 's/^TS_AUTHKEY=.*/TS_AUTHKEY=ci_dummy_placeholder_not_a_secret/' \
             -e 's/100\.x\.y\.z/100.64.0.10/' \
             -e 's/CHANGE_ME_STRONG_PASSWORD/ci-strong-password-example/' \
             .env.ci
