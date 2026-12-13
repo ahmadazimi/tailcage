@@ -206,7 +206,8 @@ Yes. Tailcage uses official multi-architecture `arm64` and `amd64` images (`tail
 
 ---
 
-## Security Reporting & License
+## Security, License & Trademark Notice
 
 - **Security Policy:** See [SECURITY.md](SECURITY.md) for threat-model scope and private vulnerability reporting instructions.
 - **License:** Released under the [MIT License](LICENSE).
+- **Trademark Notice:** Tailcage is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Tailscale Inc. Tailscale® is a registered trademark of Tailscale Inc.
