@@ -49,6 +49,8 @@ read_env_var() {
 EXPECTED_EXIT_IP="${EXPECTED_EXIT_IP:-$(read_env_var EXPECTED_EXIT_IP)}"
 TS_ACCEPT_ROUTES="${TS_ACCEPT_ROUTES:-$(read_env_var TS_ACCEPT_ROUTES)}"
 TS_TAG_ARGS="${TS_TAG_ARGS:-$(read_env_var TS_TAG_ARGS)}"
+BROWSER_HTTPS_PORT="${BROWSER_HTTPS_PORT:-$(read_env_var BROWSER_HTTPS_PORT)}"
+BROWSER_HTTPS_PORT="${BROWSER_HTTPS_PORT:-3001}"
 
 pass() {
   printf "\033[32m[PASS]\033[0m %s\n" "$1"
@@ -127,6 +129,23 @@ elif echo "$PORT_BINDINGS" | grep -qE '0\.0\.0\.0|::'; then
   fail "Wildcard port binding detected on $TS_CONTAINER: $PORT_BINDINGS"
 else
   pass "All published ports are strictly bound to 127.0.0.1"
+fi
+
+if command -v openssl >/dev/null 2>&1; then
+  SERVED_TLS_FP="$(openssl s_client -connect "127.0.0.1:${BROWSER_HTTPS_PORT}" -servername localhost </dev/null 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+  if [ -z "$SERVED_TLS_FP" ]; then
+    warn "Could not inspect TLS certificate on 127.0.0.1:${BROWSER_HTTPS_PORT} (Selkies may still be starting)"
+  elif [ -f .certs/cert.pem ]; then
+    EXPECTED_TLS_FP="$(openssl x509 -in .certs/cert.pem -noout -fingerprint -sha256 2>/dev/null || true)"
+    if [ -n "$EXPECTED_TLS_FP" ] && [ "$SERVED_TLS_FP" = "$EXPECTED_TLS_FP" ]; then
+      pass "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) serves locally-trusted certificate from .certs/cert.pem"
+    else
+      warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) does not match .certs/cert.pem (run 'bash ./scripts/tls.sh inject')"
+    fi
+  else
+    warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) uses ephemeral self-signed TLS (run 'make tls-setup' for trusted HTTPS)"
+  fi
 fi
 
 # -----------------------------------------------------------------------------

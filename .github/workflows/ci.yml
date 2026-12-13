@@ -16,10 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run ShellCheck on verification script
+      - name: Run ShellCheck on helper scripts
         run: |
           bash -n scripts/verify.sh
-          shellcheck --severity=style scripts/verify.sh
+          bash -n scripts/tls.sh
+          shellcheck --severity=style scripts/verify.sh scripts/tls.sh
 
       - name: Validate Docker Compose syntax & security invariants
         run: |
