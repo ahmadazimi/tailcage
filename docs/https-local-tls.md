@@ -19,7 +19,7 @@ Because Tailcage mounts **zero host directories** and wipes the disposable `chro
 
 ---
 
-## The Solution: `mkcert` + Ephemeral `docker cp` Injection + Live Reload
+## The Solution: `mkcert` + Non-Root Ephemeral Injection + Live Reload
 
 Tailcage solves this cleanly with three cooperating pieces:
 
@@ -32,22 +32,23 @@ Host OS (macOS / Linux)
   │     - Saves leaf cert/key to gitignored `.certs/` (root CA NEVER leaves host)
   │
   │  2. On every `make up` (via `scripts/tls.sh inject`):
-  │     - Copies `.certs/cert.pem` & `.certs/cert.key` via `docker cp` into
-  │       temporary files inside `sandbox-chromium:/config/ssl/`
-  │     - Sets `chown 1000:1000`, `chmod 600` on key, and atomically `mv -f`
-  │     - ZERO host bind mounts on `sandbox-chromium` (`make verify` passes 100%)
+  │     - Waits for `s6-overlay` to finish initializing `/config/ssl/` (`1000:1000`)
+  │     - Streams `.certs/cert.key` (`0600`) & `.certs/cert.pem` (`0644`) via
+  │       `docker exec -i -u 1000:1000` into `.tmp` files and atomically `mv -f`
+  │     - ZERO host bind mounts and ZERO root file operations inside `/config`
   │
   ▼
 sandbox-chromium (`SELKIES_CERT_RELOAD_INTERVAL=5`)
-  └─► Detects the updated certificate and hot-reloads HTTPS on port 3001 live!
+  └─► Detects the updated certificate timestamp and hot-reloads HTTPS on port 3001!
       Wiped completely on `make down`.
 ```
 
 ### Why This Preserves Tailcage's Security Model
 - **Zero Host Bind Mounts:** `docker inspect` still reports zero `bind` mounts on `sandbox-chromium`; `make verify` and CI invariants stay 100% green.
 - **Root CA Isolation:** `mkcert`'s Root CA private key stays strictly in your host OS keychain/application directory and is **never** copied into any container. Only the localhost leaf certificate (`127.0.0.1`, `localhost`, `::1`) and its leaf key are injected.
-- **Atomic Replacement & Least-Privilege Permissions:** `scripts/tls.sh inject` writes to hidden `.tmp` paths, sets `chown 1000:1000` and `chmod 600` on the private key first, and then atomically moves them into `/config/ssl/cert.key` and `/config/ssl/cert.pem` so Selkies never reads a half-written file.
+- **Non-Root Symlink-Safe Atomic Replacement:** `scripts/tls.sh inject` waits for `s6` initialization to finish (avoiding cold-boot races), then writes and renames strictly as non-root `UID 1000:1000` with `umask 077`, `set -C` (`noclobber`), and symlink checks so a compromised browser can never abuse a root helper to escalate to `UID 0` inside the shared network namespace.
 - **Zero-Trace Container Teardown:** Running `make down` wipes the `chromium_config` volume including the in-container copy of the certificate. Host `.certs/` is listed in `.gitignore` so private keys are never committed to version control.
+- **Leaf Certificate Subject Metadata Note:** By design, `mkcert` sets the public leaf certificate's `OU` field to `<host-user>@<host-name>`. This metadata exists only inside `/config/ssl/cert.pem` for the local loopback listener (never transmitted to external websites), though users requiring strict host-username opacity inside `/config` can use the default self-signed mode.
 
 ---
 
@@ -63,9 +64,8 @@ sandbox-chromium (`SELKIES_CERT_RELOAD_INTERVAL=5`)
   ```
 - **Linux (Debian / Ubuntu):**
   ```bash
-  sudo apt update && sudo apt install -y libnss3-tools
-  # Install mkcert binary (via Homebrew on Linux or GitHub Releases)
-  brew install mkcert
+  # Install mkcert plus libnss3-tools (required for Chrome/Brave/Firefox NSS trust stores on Linux)
+  sudo apt update && sudo apt install -y mkcert libnss3-tools
   ```
   *(See the [official mkcert installation guide](https://github.com/FiloSottile/mkcert#installation) for Arch, Fedora, Nix, etc.)*
 
@@ -93,9 +93,9 @@ make verify
 - `make verify` confirms:
   - Zero host filesystem bind mounts on `sandbox-chromium` (`[PASS]`).
   - All published ports strictly bound to `127.0.0.1` (`[PASS]`).
-  - `https://127.0.0.1:3001` is actively serving the exact SHA-256 fingerprint of `.certs/cert.pem` (`[PASS]`).
+  - `https://127.0.0.1:3001` is actively serving a valid, non-expired certificate matching `.certs/cert.pem` (`[PASS]`).
 
-Now open **`https://127.0.0.1:3001`** (or **`https://localhost:3001`**) in Chrome, Arc, Brave, Safari, or Firefox—you should get a clean, trusted HTTPS connection with working WebCodecs and `wss://` streaming and zero certificate warnings.
+Now open **`https://127.0.0.1:3001`** in Chrome, Arc, Brave, Safari, or Firefox—you should get a clean, trusted HTTPS connection with working WebCodecs and `wss://` streaming and zero certificate warnings. *(Note: Always prefer `127.0.0.1` over `localhost` because Tailcage binds exclusively to IPv4 `127.0.0.1`, leaving IPv6 `[::1]` unbound.)*
 
 ---
 
@@ -105,7 +105,7 @@ Now open **`https://127.0.0.1:3001`** (or **`https://localhost:3001`**) in Chrom
   ```bash
   make tls-clean
   ```
-  Tailcage will seamlessly fall back to Selkies' built-in self-signed HTTPS behavior on the next `make up`.
+  `make tls-clean` removes only `.certs/cert.pem` and `.certs/cert.key`. If `sandbox-chromium` is currently running (or its `chromium_config` volume still exists), run `make down` as well so the next `make up` starts cleanly with Selkies' built-in self-signed HTTPS.
 - **Completely remove the `mkcert` Root CA from your host trust store (optional):**
   ```bash
   mkcert -uninstall
@@ -118,7 +118,7 @@ Now open **`https://127.0.0.1:3001`** (or **`https://localhost:3001`**) in Chrom
 | Symptom | Cause & Fix |
 | :--- | :--- |
 | Browser still shows `NET::ERR_CERT_AUTHORITY_INVALID` after `make up` | The `mkcert` Root CA is not yet trusted by your OS keychain. Run `mkcert -install` (or `make tls-setup`) in your terminal and approve the macOS Keychain / sudo prompt, then restart your browser. |
-| Works in Chrome/Safari, but Firefox still warns | Firefox maintains its own NSS trust store. On macOS, run `brew install nss && mkcert -install`, then restart Firefox. |
+| Works in Safari/macOS Chrome, or fails on Linux Chrome/Firefox | Firefox (all OSes) and Chrome/Brave on Linux use NSS trust databases. Install `nss` (`brew install nss` on macOS) or `libnss3-tools` (`sudo apt install -y libnss3-tools` on Debian/Ubuntu), re-run `mkcert -install`, and restart the browser. For **Snap/Flatpak Firefox** on Linux (whose sandboxed profile `mkcert` cannot see), set `security.enterprise_roots.enabled` to `true` in `about:config` or import `"$(mkcert -CAROOT)/rootCA.pem"` in Firefox Certificate Settings. |
 | `ERR_SSL_PROTOCOL_ERROR` on `https://127.0.0.1:3000` | Port `3000` is plain HTTP only. Always use port **`3001`** (or your custom `BROWSER_HTTPS_PORT`) with `https://`. |
 | Running stack didn't pick up newly created certs | Run `bash ./scripts/tls.sh inject` directly—Selkies (`SELKIES_CERT_RELOAD_INTERVAL=5`) hot-reloads the certificate within ~5 seconds with zero downtime. |
 | Custom `BROWSER_HTTPS_PORT` in `.env` | Both `scripts/tls.sh` and `scripts/verify.sh` automatically read `BROWSER_HTTPS_PORT` from `.env` (defaulting to `3001`). |

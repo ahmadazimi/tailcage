@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ENV_FILE="${REPO_ROOT}/.env"
+TLS_CERT_DIR="${TLS_CERT_DIR:-${REPO_ROOT}/.certs}"
+case "$TLS_CERT_DIR" in
+  -*) TLS_CERT_DIR="./${TLS_CERT_DIR}" ;;
+esac
+TLS_CERT_FILE="${TLS_CERT_DIR}/cert.pem"
+
 TS_CONTAINER="sandbox-tailscale"
 CHROME_CONTAINER="sandbox-chromium"
 TS_SOCKET="/run/tailscale/tailscaled.sock"
@@ -13,7 +22,7 @@ WARN_COUNT=0
 # arbitrary shell metacharacters (e.g., '$', '`', '!', spaces) in passwords.
 read_env_var() {
   local key="$1"
-  local file="${2:-.env}"
+  local file="${2:-$ENV_FILE}"
   if [ ! -f "$file" ]; then
     return 0
   fi
@@ -51,6 +60,28 @@ TS_ACCEPT_ROUTES="${TS_ACCEPT_ROUTES:-$(read_env_var TS_ACCEPT_ROUTES)}"
 TS_TAG_ARGS="${TS_TAG_ARGS:-$(read_env_var TS_TAG_ARGS)}"
 BROWSER_HTTPS_PORT="${BROWSER_HTTPS_PORT:-$(read_env_var BROWSER_HTTPS_PORT)}"
 BROWSER_HTTPS_PORT="${BROWSER_HTTPS_PORT:-3001}"
+case "$BROWSER_HTTPS_PORT" in
+  ''|*[!0-9]*)
+    BROWSER_HTTPS_PORT="3001"
+    ;;
+  *)
+    if [ "$BROWSER_HTTPS_PORT" -lt 1 ] || [ "$BROWSER_HTTPS_PORT" -gt 65535 ]; then
+      BROWSER_HTTPS_PORT="3001"
+    fi
+    ;;
+esac
+
+run_with_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$secs" "$@"
+  else
+    "$@"
+  fi
+}
 
 pass() {
   printf "\033[32m[PASS]\033[0m %s\n" "$1"
@@ -132,19 +163,41 @@ else
 fi
 
 if command -v openssl >/dev/null 2>&1; then
-  SERVED_TLS_FP="$(openssl s_client -connect "127.0.0.1:${BROWSER_HTTPS_PORT}" -servername localhost </dev/null 2>/dev/null \
-    | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+  SERVED_CERT_PEM="$(run_with_timeout 3 openssl s_client -connect "127.0.0.1:${BROWSER_HTTPS_PORT}" -servername localhost </dev/null 2>/dev/null \
+    | openssl x509 2>/dev/null || true)"
+  SERVED_TLS_FP=""
+  if [ -n "$SERVED_CERT_PEM" ]; then
+    SERVED_TLS_FP="$(printf '%s\n' "$SERVED_CERT_PEM" | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+  fi
   if [ -z "$SERVED_TLS_FP" ]; then
     warn "Could not inspect TLS certificate on 127.0.0.1:${BROWSER_HTTPS_PORT} (Selkies may still be starting)"
-  elif [ -f .certs/cert.pem ]; then
-    EXPECTED_TLS_FP="$(openssl x509 -in .certs/cert.pem -noout -fingerprint -sha256 2>/dev/null || true)"
+  elif [ -f "$TLS_CERT_FILE" ]; then
+    EXPECTED_TLS_FP="$(openssl x509 -in "$TLS_CERT_FILE" -noout -fingerprint -sha256 2>/dev/null || true)"
     if [ -n "$EXPECTED_TLS_FP" ] && [ "$SERVED_TLS_FP" = "$EXPECTED_TLS_FP" ]; then
-      pass "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) serves locally-trusted certificate from .certs/cert.pem"
+      if ! openssl x509 -in "$TLS_CERT_FILE" -noout -checkend 0 >/dev/null 2>&1; then
+        warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) serves an EXPIRED certificate from ${TLS_CERT_FILE} (re-run 'make tls-setup')"
+      else
+        MKCERT_CAROOT=""
+        if command -v mkcert >/dev/null 2>&1; then
+          MKCERT_CAROOT="$(mkcert -CAROOT 2>/dev/null || true)"
+        fi
+        if [ -n "$MKCERT_CAROOT" ] && [ -r "${MKCERT_CAROOT}/rootCA.pem" ] \
+          && ! openssl verify -CAfile "${MKCERT_CAROOT}/rootCA.pem" "$TLS_CERT_FILE" >/dev/null 2>&1; then
+          warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) serves ${TLS_CERT_FILE}, which is not signed by current mkcert rootCA.pem (re-run 'make tls-setup')"
+        else
+          pass "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) serves valid locally-trusted certificate from ${TLS_CERT_FILE}"
+        fi
+      fi
     else
-      warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) does not match .certs/cert.pem (run 'bash ./scripts/tls.sh inject')"
+      warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) does not match ${TLS_CERT_FILE} (run 'bash ./scripts/tls.sh inject')"
     fi
   else
-    warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) uses ephemeral self-signed TLS (run 'make tls-setup' for trusted HTTPS)"
+    SERVED_ISSUER="$(printf '%s\n' "$SERVED_CERT_PEM" | openssl x509 -noout -issuer 2>/dev/null || true)"
+    if printf '%s' "$SERVED_ISSUER" | grep -qi 'mkcert'; then
+      warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) still serves an in-volume mkcert certificate while ${TLS_CERT_FILE} is absent (run 'make down' to reset)"
+    else
+      warn "HTTPS UI (127.0.0.1:${BROWSER_HTTPS_PORT}) uses ephemeral self-signed TLS (run 'make tls-setup' for trusted HTTPS)"
+    fi
   fi
 fi
 

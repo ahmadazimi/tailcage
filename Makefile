@@ -3,7 +3,7 @@
 COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
 help: ## Show available commands
-	@awk 'BEGIN {FS = ":.*##"; printf "Available targets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*##"; printf "Available targets:\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 check: ## Validate docker-compose.yml, verify.sh, and tls.sh syntax
 	@bash -n ./scripts/verify.sh
@@ -20,13 +20,19 @@ up: ## Start the hardened Tailscale + Chromium sandbox stack
 		exit 1; \
 	fi
 	@$(COMPOSE) up -d
-	@TLS_MODE="self-signed — run 'make tls-setup' for trusted HTTPS"; \
-	if [ -f .certs/cert.pem ] && [ -f .certs/cert.key ]; then \
-		bash ./scripts/tls.sh inject; \
-		TLS_MODE="trusted TLS from .certs/"; \
+	@CERT_DIR="$${TLS_CERT_DIR:-.certs}"; \
+	TLS_MODE="self-signed — run 'make tls-setup' for trusted HTTPS"; \
+	if [ -f "$${CERT_DIR}/cert.pem" ] && [ -f "$${CERT_DIR}/cert.key" ]; then \
+		if bash ./scripts/tls.sh inject; then \
+			TLS_MODE="trusted TLS from $${CERT_DIR}/"; \
+		else \
+			TLS_MODE="TLS reload pending/failed — run 'make verify' to check"; \
+		fi; \
 	fi; \
-	HTTP_PORT=$$(awk -F= '/^[[:space:]]*BROWSER_HTTP_PORT[[:space:]]*=/ {sub(/#.*/, "", $$2); gsub(/[[:space:]"'\'']/, "", $$2); if ($$2 != "") p=$$2} END {print (p ? p : "3000")}' .env); \
-	HTTPS_PORT=$$(awk -F= '/^[[:space:]]*BROWSER_HTTPS_PORT[[:space:]]*=/ {sub(/#.*/, "", $$2); gsub(/[[:space:]"'\'']/, "", $$2); if ($$2 != "") p=$$2} END {print (p ? p : "3001")}' .env); \
+	HTTP_PORT="$${BROWSER_HTTP_PORT:-$$(awk -F= '/^[[:space:]]*(export[[:space:]]+)?BROWSER_HTTP_PORT[[:space:]]*=/ {sub(/#.*/, "", $$2); gsub(/[[:space:]"'\'']/, "", $$2); p=$$2} END {print p}' .env)}"; \
+	HTTP_PORT="$${HTTP_PORT:-3000}"; \
+	HTTPS_PORT="$${BROWSER_HTTPS_PORT:-$$(awk -F= '/^[[:space:]]*(export[[:space:]]+)?BROWSER_HTTPS_PORT[[:space:]]*=/ {sub(/#.*/, "", $$2); gsub(/[[:space:]"'\'']/, "", $$2); p=$$2} END {print p}' .env)}"; \
+	HTTPS_PORT="$${HTTPS_PORT:-3001}"; \
 	echo ""; \
 	echo "Sandbox started and Tailscale Exit Node is healthy."; \
 	echo "  HTTPS UI ($${TLS_MODE}): https://127.0.0.1:$${HTTPS_PORT}"; \
