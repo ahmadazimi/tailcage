@@ -127,6 +127,8 @@ services:
       CUSTOM_USER: ${BROWSER_USER:?BROWSER_USER is required}
       PASSWORD: ${BROWSER_PASSWORD:?BROWSER_PASSWORD is required}
       TITLE: "Sandbox Browser (Tailscale Exit Node)"
+      # Hot-reload TLS certificates injected into /config/ssl/ (e.g., via `make tls-setup`)
+      SELKIES_CERT_RELOAD_INTERVAL: "5"
       CHROME_CLI: >-
         --force-webrtc-ip-handling-policy=disable_non_proxied_udp
         --disable-background-networking

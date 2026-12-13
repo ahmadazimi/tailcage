@@ -145,16 +145,19 @@ make verify
 ```
 
 Once `make verify` passes all checks, open the isolated browser UI on your host:
-- **HTTPS (recommended primary endpoint, self-signed):** `https://127.0.0.1:3001` (or your custom `BROWSER_HTTPS_PORT`)
+- **HTTPS (recommended primary endpoint):** `https://127.0.0.1:3001` (or your custom `BROWSER_HTTPS_PORT`)
+  - *Tip:* Out of the box, port `3001` uses an ephemeral self-signed certificate that triggers browser warnings (and breaks `wss://` in Safari). Run `make tls-setup` once to enable **zero-warning locally-trusted HTTPS** with `mkcert` while keeping zero host bind mounts—see [docs/https-local-tls.md](docs/https-local-tls.md).
 - **HTTP:** `http://127.0.0.1:3000` (or your custom `BROWSER_HTTP_PORT`)
 
 ### Zero-Trace Teardown & Maintenance Commands
 
 ```bash
-make down     # Destroy containers, networks, and the disposable Chromium volume
-make check    # Validate docker-compose.yml and scripts/verify.sh syntax
-make status   # Inspect container health and live Tailscale connection status
-make logs     # Follow real-time logs from both containers
+make tls-setup # One-time mkcert setup for trusted local HTTPS (zero bind mounts)
+make tls-clean # Remove local generated TLS certs (.certs/)
+make down      # Destroy containers, networks, and the disposable Chromium volume
+make check     # Validate docker-compose.yml, scripts/verify.sh, and scripts/tls.sh syntax
+make status    # Inspect container health and live Tailscale connection status
+make logs      # Follow real-time logs from both containers
 ```
 
 ---
@@ -199,6 +202,7 @@ Yes. Tailcage uses official multi-architecture `arm64` and `amd64` images (`tail
 
 ## References & Further Reading
 
+- [Trusted Local HTTPS Setup Guide (`docs/https-local-tls.md`)](docs/https-local-tls.md)
 - [Tailscale Exit Nodes Documentation](https://tailscale.com/kb/1103/exit-nodes)
 - [Tailscale Access Control Grants (`grants`) Specification](https://tailscale.com/kb/1324/acl-grants)
 - [Tailscale Ephemeral Nodes Documentation](https://tailscale.com/kb/1111/ephemeral-nodes)

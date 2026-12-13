@@ -16,10 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run ShellCheck on verification script
+      - name: Run ShellCheck on helper scripts
         run: |
           bash -n scripts/verify.sh
-          shellcheck --severity=style scripts/verify.sh
+          bash -n scripts/tls.sh
+          shellcheck --severity=style scripts/verify.sh scripts/tls.sh
 
       - name: Validate Docker Compose syntax & security invariants
         run: |
@@ -56,4 +57,28 @@ jobs:
             exit 1
           fi
 
+          # 5. Ensure Selkies live TLS reload interval is configured on Chromium
+          echo "$RENDERED" | grep -q 'SELKIES_CERT_RELOAD_INTERVAL'
+
           rm -f .env.ci
+
+      - name: Smoke-test TLS helper safeguards
+        run: |
+          TMP_CERTS="$(mktemp -d)"
+          touch "${TMP_CERTS}/keep.txt" "${TMP_CERTS}/cert.pem" "${TMP_CERTS}/cert.key"
+
+          # clean must delete only cert.pem/cert.key and preserve unrelated files/dirs
+          TLS_CERT_DIR="$TMP_CERTS" bash scripts/tls.sh clean
+          test -f "${TMP_CERTS}/keep.txt"
+          test ! -e "${TMP_CERTS}/cert.pem"
+          test ! -e "${TMP_CERTS}/cert.key"
+          rm -f "${TMP_CERTS}/keep.txt"
+          rmdir "$TMP_CERTS"
+
+          # inject must fail closed when certificates are absent
+          EMPTY_CERTS="$(mktemp -d)"
+          if TLS_CERT_DIR="$EMPTY_CERTS" bash scripts/tls.sh inject 2>/dev/null; then
+            echo "ERROR: Expected tls.sh inject to fail when certificates are missing!" >&2
+            exit 1
+          fi
+          rmdir "$EMPTY_CERTS"
