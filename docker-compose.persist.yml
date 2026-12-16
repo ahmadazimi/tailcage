@@ -1,0 +1,35 @@
+# Opt-in persistent Chromium profile override.
+# Usage:
+#   PERSIST=1 make up       # Start with persistent Chromium profile, tabs, and Chrome Sync
+#   PERSIST=1 make down     # Stop containers while preserving the chromium_persist volume
+#   make persist-reset      # Permanently wipe the persistent Chromium profile volume
+#
+# Network isolation (Tailscale Exit Node, kill switch, LAN/Tailnet blocks) and ephemeral
+# Tailscale tmpfs state remain 100% identical to default mode.
+
+services:
+  chromium:
+    stop_grace_period: 15s
+    environment:
+      TITLE: "Sandbox Browser (Persistent · Tailscale Exit Node)"
+      # Keep WebRTC leak protection and telemetry blocks, while enabling Chrome Sync
+      # and automatic restoration of open tabs across restarts.
+      CHROME_CLI: >-
+        --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+        --restore-last-session
+        --disable-component-update
+        --disable-domain-reliability
+        --disable-breakpad
+        --disable-crash-reporter
+        --disable-features=MediaRouter,OptimizationHints,Translate
+        --no-first-run
+        --no-default-browser-check
+        ${CHROME_CLI_EXTRA:-}
+    volumes:
+      # Dedicated named volume isolated from ephemeral `chromium_config` so default
+      # `make down` (which uses `-v` on docker-compose.yml) can never accidentally wipe it.
+      - chromium_persist:/config
+
+volumes:
+  chromium_persist:
+    driver: local

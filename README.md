@@ -155,10 +155,22 @@ Once `make verify` passes all checks, open the isolated browser UI on your host:
 make tls-setup # One-time mkcert setup for trusted local HTTPS (zero bind mounts)
 make tls-clean # Remove local generated TLS certs (.certs/)
 make down      # Destroy containers, networks, and the disposable Chromium volume
-make check     # Validate docker-compose.yml, scripts/verify.sh, and scripts/tls.sh syntax
+make check     # Validate compose files, scripts/verify.sh, and scripts/tls.sh syntax
 make status    # Inspect container health and live Tailscale connection status
 make logs      # Follow real-time logs from both containers
 ```
+
+### Persistent Browser Profile (Opt-In)
+
+Default `make up` / `make down` remains 100% ephemeral (zero-trace). When you want Chromium sessions, logins, open tabs (`--restore-last-session`), and Chrome Sync to survive container restarts while keeping full Tailscale network isolation and zero host bind mounts, use `PERSIST=1` (powered by [docker-compose.persist.yml](docker-compose.persist.yml)):
+
+```bash
+PERSIST=1 make up    # Start with dedicated `chromium_persist` volume, tab restore & Chrome Sync
+PERSIST=1 make down  # Stop containers & wipe Tailscale RAM state while keeping `chromium_persist`
+make persist-reset   # Permanently wipe the `chromium_persist` volume
+```
+
+> **Note:** Because `chromium_persist` is isolated from the default `chromium_config` volume, running plain `make down` will not delete your persistent profile.
 
 ---
 
